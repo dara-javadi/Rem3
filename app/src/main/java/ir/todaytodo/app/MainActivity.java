@@ -24,30 +24,18 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Date;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final int BLUE = 0xff1769e9, GREEN = 0xff15935c,
             DARK = 0xff191d25, GRAY = 0xff646b76, LINE = 0xffe7e9ed;
     private static final ULocale FA = new ULocale("fa_IR@calendar=persian");
-    private TextView title;
-    private Button dateButton;
-    private Date selectedDate;
     private LinearLayout list;
     private JSONArray tasks;
-    private String displayedDay;
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable updateDay = new Runnable() {
-        @Override public void run() {
-            if (!day(new Date()).equals(displayedDay)) render();
-            handler.postDelayed(this, 1000);
-        }
-    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null && state.containsKey("selectedDate")) {
-            selectedDate = new Date(state.getLong("selectedDate"));
-        }
         try { tasks = new JSONArray(getPreferences(MODE_PRIVATE).getString("tasks", "[]")); }
         catch (JSONException e) { tasks = new JSONArray(); }
         LinearLayout root = column();
@@ -56,37 +44,11 @@ public final class MainActivity extends Activity {
         root.setPadding(dp(18), dp(14), dp(18), dp(18));
         setContentView(root);
 
-        title = text("", 28, DARK);
+        TextView title = text("ریمایندر", 28, DARK);
         title.setTypeface(null, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
-        title.setPadding(0, dp(12), 0, dp(8));
+        title.setPadding(0, dp(12), 0, dp(16));
         root.addView(title, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout days = new LinearLayout(this);
-        days.setGravity(Gravity.CENTER_VERTICAL);
-        Button next = new Button(this);
-        next.setText("بعد ›");
-        next.setContentDescription("روز بعد");
-        next.setOnClickListener(v -> moveDay(1));
-        dateButton = new Button(this);
-        dateButton.setTextColor(BLUE);
-        dateButton.setOnClickListener(v -> pickDate(currentDate(), this::selectDate));
-        Button prev = new Button(this);
-        prev.setText("‹ قبل");
-        prev.setContentDescription("روز قبل");
-        prev.setOnClickListener(v -> moveDay(-1));
-        days.addView(next, new LinearLayout.LayoutParams(-2, -2));
-        days.addView(dateButton, new LinearLayout.LayoutParams(0, -2, 1));
-        days.addView(prev, new LinearLayout.LayoutParams(-2, -2));
-        root.addView(days, new LinearLayout.LayoutParams(-1, -2));
-
-        Button today = new Button(this, null, android.R.attr.borderlessButtonStyle);
-        today.setText("برو به امروز");
-        today.setTextColor(BLUE);
-        today.setOnClickListener(v -> { selectedDate = null; render(); });
-        LinearLayout.LayoutParams todayParams = new LinearLayout.LayoutParams(-2, -2);
-        todayParams.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(today, todayParams);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -113,17 +75,6 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         render();
-        handler.postDelayed(updateDay, 1000);
-    }
-
-    @Override protected void onPause() {
-        handler.removeCallbacks(updateDay);
-        super.onPause();
-    }
-
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        if (selectedDate != null) state.putLong("selectedDate", selectedDate.getTime());
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -143,16 +94,12 @@ public final class MainActivity extends Activity {
     private String persian(Date date) {
         return new SimpleDateFormat("d MMMM y", FA).format(date);
     }
-    private Date currentDate() { return selectedDate == null ? new Date() : selectedDate; }
-    private void selectDate(Date date) {
-        selectedDate = day(date).equals(day(new Date())) ? null : date;
-        render();
+    private Date parseDay(String value) {
+        try { return new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(value); }
+        catch (java.text.ParseException e) { return null; }
     }
-    private void moveDay(int delta) {
-        Calendar cal = Calendar.getInstance(FA);
-        cal.setTime(currentDate());
-        cal.add(Calendar.DAY_OF_MONTH, delta);
-        selectDate(cal.getTime());
+    private String clock(int minutes) {
+        return String.format(new Locale("fa", "IR"), "%02d:%02d", minutes / 60, minutes % 60);
     }
     private interface DateChoice { void accept(Date date); }
     private NumberPicker picker(int min, int max, int value, String description) {
@@ -212,41 +159,42 @@ public final class MainActivity extends Activity {
     }
     private void render() {
         list.removeAllViews();
-        Date shown = currentDate();
-        displayedDay = day(new Date());
-        String shownDay = day(shown);
-        String date = persian(shown);
-        title.setText(shownDay.equals(displayedDay) ? "تسک‌های امروز" : "تسک‌های روز");
-        dateButton.setText(date);
-        dateButton.setContentDescription("انتخاب تاریخ، " + date);
-        for (int group = 0; group < 2; group++) {
-            for (int i = 0; i < tasks.length(); i++) {
-                JSONObject task = tasks.optJSONObject(i);
-                if (task != null && shownDay.equals(task.optString("day"))
-                        && task.optBoolean("done") == (group == 1)) addRow(task, i, date);
-            }
-        }
+        ArrayList<Integer> order = new ArrayList<>();
+        for (int i = 0; i < tasks.length(); i++) if (tasks.optJSONObject(i) != null) order.add(i);
+        order.sort((a, b) -> {
+            JSONObject x = tasks.optJSONObject(a), y = tasks.optJSONObject(b);
+            String xd = x.optString("day"), yd = y.optString("day");
+            if (xd.isEmpty() != yd.isEmpty()) return xd.isEmpty() ? 1 : -1;
+            int compare = xd.compareTo(yd);
+            return compare != 0 ? compare : Integer.compare(x.optInt("minutes", 1440), y.optInt("minutes", 1440));
+        });
+        for (int i : order) addRow(tasks.optJSONObject(i), i);
         if (list.getChildCount() == 0) {
-            TextView empty = text("برای این روز تسکی ثبت نشده", 17, GRAY);
+            TextView empty = text("هنوز کاری ثبت نشده", 17, GRAY);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(0, dp(65), 0, 0);
             list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
         }
     }
-    private void addRow(JSONObject task, int index, String date) {
+    private void addRow(JSONObject task, int index) {
         boolean done = task.optBoolean("done");
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(62));
         row.setPadding(0, dp(5), 0, dp(5));
-        TextView stamp = text(date, 13, GRAY);
-        row.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout details = column();
+        details.setPaddingRelative(dp(8), 0, dp(4), 0);
         TextView name = text(task.optString("name"), 17, done ? GRAY : DARK);
-        name.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        name.setPaddingRelative(dp(12), 0, dp(4), 0);
+        name.setGravity(Gravity.START);
         if (done) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        details.addView(name);
+        Date due = parseDay(task.optString("day"));
+        int minutes = task.optInt("minutes", -1);
+        String stamp = due == null ? "" : persian(due);
+        if (minutes >= 0) stamp += (stamp.isEmpty() ? "" : " · ") + clock(minutes);
+        if (!stamp.isEmpty()) details.addView(text(stamp, 13, GRAY));
+        row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         CheckBox check = new CheckBox(this);
         check.setButtonTintList(new ColorStateList(new int[][]{
                 {android.R.attr.state_checked}, {}}, new int[]{GREEN, GRAY}));
@@ -254,13 +202,13 @@ public final class MainActivity extends Activity {
         check.setChecked(done);
         row.addView(check, new LinearLayout.LayoutParams(dp(48), dp(48)));
         check.setOnCheckedChangeListener((button, checked) -> {
-            try { task.put("done", checked); save(); render(); }
+            try { task.put("done", checked); save(); ReminderReceiver.sync(this, task); render(); }
             catch (JSONException e) { showError(); }
         });
         View.OnLongClickListener delete = v -> {
             new AlertDialog.Builder(this).setTitle("حذف تسک؟").setMessage(task.optString("name"))
                 .setNegativeButton("انصراف", null).setPositiveButton("حذف", (d, w) -> {
-                    tasks.remove(index); save(); render();
+                    tasks.remove(index); save(); ReminderReceiver.cancel(this, task); render();
                 }).show().getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
             return true;
         };
@@ -285,17 +233,47 @@ public final class MainActivity extends Activity {
         input.setImeOptions(EditorInfo.IME_ACTION_DONE);
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         body.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        final Date[] due = {currentDate()};
+        final Date[] due = {null};
+        final int[] minutes = {-1};
+        CheckBox first = new CheckBox(this);
+        first.setText("یادآوری در زمان کار");
+        Spinner second = new Spinner(this);
+        String[] choices = {"بدون یادآوری دوم", "یک روز قبل", "یک ساعت قبل", "یک ربع قبل"};
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        second.setAdapter(adapter);
+        Runnable refresh = () -> {
+            boolean ready = due[0] != null && minutes[0] >= 0;
+            first.setEnabled(ready);
+            second.setEnabled(ready);
+            if (!ready) { first.setChecked(false); second.setSelection(0); }
+        };
         Button date = new Button(this);
-        date.setText("انتخاب تاریخ: " + persian(due[0]));
+        date.setText("انتخاب تاریخ (اختیاری)");
         date.setTextColor(BLUE);
-        date.setOnClickListener(v -> pickDate(due[0], picked -> {
-            due[0] = picked;
-            date.setText("انتخاب تاریخ: " + persian(picked));
+        date.setOnClickListener(v -> pickDate(due[0] == null ? new Date() : due[0], picked -> {
+            due[0] = picked; date.setText(persian(picked)); refresh.run();
         }));
-        body.addView(date, new LinearLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("افزودن تسک جدید")
-                .setView(body).setNegativeButton("انصراف", null)
+        Button time = new Button(this);
+        time.setText("انتخاب ساعت (اختیاری)");
+        time.setTextColor(BLUE);
+        time.setOnClickListener(v -> pickTime(minutes[0], value -> {
+            minutes[0] = value; time.setText(clock(value)); refresh.run();
+        }));
+        Button clear = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        clear.setText("پاک کردن تاریخ و ساعت");
+        clear.setOnClickListener(v -> {
+            due[0] = null; minutes[0] = -1;
+            date.setText("انتخاب تاریخ (اختیاری)"); time.setText("انتخاب ساعت (اختیاری)"); refresh.run();
+        });
+        body.addView(date); body.addView(time); body.addView(clear);
+        body.addView(text("برای یادآوری، تاریخ و ساعت را مشخص کن.", 13, GRAY));
+        body.addView(first); body.addView(second);
+        refresh.run();
+        ScrollView form = new ScrollView(this);
+        form.addView(body);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("افزودن کار جدید")
+                .setView(form).setNegativeButton("انصراف", null)
                 .setPositiveButton("افزودن", null).create();
         dialog.setOnShowListener(d -> {
             dialog.getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
@@ -303,8 +281,18 @@ public final class MainActivity extends Activity {
                 String name = input.getText().toString().trim();
                 if (name.isEmpty()) { input.setError("نام تسک را بنویس"); return; }
                 try {
-                    tasks.put(new JSONObject().put("name", name).put("day", day(due[0])).put("done", false));
-                    save(); selectDate(due[0]); dialog.dismiss();
+                    int advance = new int[]{0, 1440, 60, 15}[second.getSelectedItemPosition()];
+                    JSONObject task = new JSONObject().put("name", name).put("id", UUID.randomUUID().toString())
+                            .put("done", false).put("first", first.isChecked()).put("advance", advance);
+                    if (due[0] != null) task.put("day", day(due[0]));
+                    if (minutes[0] >= 0) task.put("minutes", minutes[0]);
+                    tasks.put(task);
+                    save(); ReminderReceiver.sync(this, task); render(); dialog.dismiss();
+                    if (first.isChecked() || advance > 0) {
+                        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                    }
                 } catch (JSONException e) { showError(); }
             });
             input.setOnEditorActionListener((v, action, event) -> {
@@ -316,5 +304,44 @@ public final class MainActivity extends Activity {
         });
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         dialog.show();
+    }
+    private interface TimeChoice { void accept(int minutes); }
+    private void pickTime(int value, TimeChoice choice) {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        int start = value >= 0 ? value : now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE);
+        LinearLayout fields = column();
+        fields.setPadding(dp(24), 0, dp(24), 0);
+        EditText hour = timeField("ساعت (۰ تا ۲۳)", start / 60);
+        EditText minute = timeField("دقیقه (۰ تا ۵۹)", start % 60);
+        hour.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+        minute.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        fields.addView(text("ساعت", 14, GRAY)); fields.addView(hour);
+        fields.addView(text("دقیقه", 14, GRAY)); fields.addView(minute);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("انتخاب ساعت")
+                .setView(fields).setNegativeButton("انصراف", null).setPositiveButton("انتخاب", null).create();
+        dialog.setOnShowListener(d -> {
+            dialog.getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                int h = number(hour), m = number(minute);
+                if (h < 0 || h > 23) { hour.setError("ساعت باید بین ۰ و ۲۳ باشد"); return; }
+                if (m < 0 || m > 59) { minute.setError("دقیقه باید بین ۰ و ۵۹ باشد"); return; }
+                choice.accept(h * 60 + m); dialog.dismiss();
+            });
+        });
+        dialog.show();
+    }
+    private EditText timeField(String hint, int value) {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setSelectAllOnFocus(true);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
+        field.setHint(hint);
+        field.setText(String.format(Locale.US, "%02d", value));
+        return field;
+    }
+    private int number(EditText field) {
+        try { return Integer.parseInt(field.getText().toString()); }
+        catch (NumberFormatException e) { return -1; }
     }
 }
